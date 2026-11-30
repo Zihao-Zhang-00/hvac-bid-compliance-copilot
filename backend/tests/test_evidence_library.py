@@ -159,6 +159,7 @@ def test_fully_scanned_pdf_is_stored_as_unverified_not_understood(tmp_path):
         (b"content", "notes.txt", "Only PDF"),
         (b"%PDF-" + b"x" * MAX_EVIDENCE_PDF_SIZE, "large.pdf", "20 MiB"),
     ],
+    ids=["empty", "invalid-content", "unsupported-extension", "oversized"],
 )
 def test_invalid_empty_unsupported_and_oversized_files_are_rejected(
     tmp_path, pdf_bytes, filename, message
