@@ -6,6 +6,7 @@ from fastapi.responses import HTMLResponse
 from pypdf import PdfReader
 from pypdf.errors import PyPdfError
 
+from app.agent_api import router as agent_router
 from app.evidence_api import router as evidence_router
 from app.llm_client import LLMConfigurationError, completion_client_from_env
 from app.pdf_parser import PDFParseError, parse_pdf
@@ -24,6 +25,7 @@ app = FastAPI(
     version="0.1.0"
 )
 app.include_router(evidence_router)
+app.include_router(agent_router)
 
 
 @app.get("/health")
