@@ -29,6 +29,11 @@
     th { background: #edf3f6; }
     td.requirement { min-width: 340px; white-space: pre-wrap; }
     .badge { display: inline-block; padding: .15rem .45rem; border-radius: 999px; background: #e5e7eb; }
+    .workflow { display: flex; flex-wrap: wrap; gap: .5rem; margin: 1rem 0; }
+    .workflow span { background: #e0f2fe; color: #075985; border-radius: 999px; padding: .35rem .65rem; font-weight: 700; }
+    .review-result { border: 1px solid #d9e1e7; border-radius: 8px; padding: 1rem; margin-top: 1rem; }
+    .review-result h3 { margin-top: 0; }
+    .trace-table { font-size: .9rem; }
     details pre { max-width: 520px; white-space: pre-wrap; overflow-wrap: anywhere; }
     [hidden] { display: none !important; }
   </style>
@@ -37,6 +42,9 @@
 <main>
   <h1>HVAC Tender Analysis</h1>
   <p class="muted">Review extracted requirements and their exact source traces. Source verification does not mean a requirement is satisfied.</p>
+  <div class="workflow" aria-label="Demo workflow">
+    <span>1. Tender Analysis</span><span>2. Evidence Library</span><span>3. Agent Review</span><span>4. Review Report</span>
+  </div>
 
   <section class="panel">
     <h2>Evidence Library</h2>
@@ -58,7 +66,7 @@
     <p id="evidence-documents-empty" class="muted">No evidence documents uploaded.</p>
     <div class="table-wrap">
       <table>
-        <thead><tr><th>Filename</th><th>Category</th><th>Pages</th><th>Document ID</th><th>Warnings</th></tr></thead>
+        <thead><tr><th>Use</th><th>Filename</th><th>Category</th><th>Pages</th><th>Document ID</th><th>Warnings</th></tr></thead>
         <tbody id="evidence-documents-body"></tbody>
       </table>
     </div>
@@ -112,10 +120,27 @@
     <p id="empty-results" class="muted" hidden>No requirements match the current filters.</p>
     <div class="table-wrap">
       <table>
-        <thead><tr><th>Requirement</th><th>Category</th><th>Mandatory</th><th>Review</th><th>Original page</th><th>Verified page</th><th>Source trace</th></tr></thead>
+        <thead><tr><th>Review</th><th>Requirement</th><th>Category</th><th>Mandatory</th><th>Review flag</th><th>Original page</th><th>Verified page</th><th>Source trace</th></tr></thead>
         <tbody id="requirements-body"></tbody>
       </table>
     </div>
+  </section>
+
+  <section id="agent-panel" class="panel" hidden>
+    <h2>Agent Evidence Review</h2>
+    <p class="muted">Select up to five verified actionable requirements and one or more permitted evidence documents. Results identify evidence for human verification; they do not prove compliance.</p>
+    <p><strong id="selection-summary">0 requirements and 0 evidence documents selected.</strong></p>
+    <button id="run-agent" type="button" disabled>Run agent review</button>
+    <div id="agent-status" class="notice muted">Select requirements and evidence to begin.</div>
+    <div id="agent-results"></div>
+  </section>
+
+  <section id="report-panel" class="panel" hidden>
+    <h2>Review Report</h2>
+    <p class="muted">Download the completed evidence review with tender provenance, citations, date conflicts, action summaries and the human-review disclaimer.</p>
+    <button id="download-report-json" type="button" disabled>Download report JSON</button>
+    <button id="download-report-html" type="button" disabled>Download standalone HTML</button>
+    <div id="report-status" class="notice muted">Run an agent review before exporting.</div>
   </section>
 
   <section id="review-panel" class="panel" hidden>
@@ -167,19 +192,79 @@
   const conflictsPanel = document.querySelector('#conflicts-panel');
   const noticesPanel = document.querySelector('#notices-panel');
   const excludedPanel = document.querySelector('#excluded-panel');
+  const agentPanel = document.querySelector('#agent-panel');
+  const reportPanel = document.querySelector('#report-panel');
+  const agentStatus = document.querySelector('#agent-status');
+  const agentResults = document.querySelector('#agent-results');
+  const runAgentButton = document.querySelector('#run-agent');
+  const reportButtons = [
+    document.querySelector('#download-report-json'),
+    document.querySelector('#download-report-html')
+  ];
   const requirementBody = document.querySelector('#requirements-body');
   const reviewBody = document.querySelector('#review-body');
   const emptyResults = document.querySelector('#empty-results');
   const filters = ['category-filter', 'mandatory-filter', 'review-filter'].map(id => document.querySelector('#' + id));
   let responseData = null;
+  let agentResponse = null;
+  let evidenceDocuments = [];
+  const selectedRequirementIndexes = new Set();
+  const selectedEvidenceIds = new Set();
+
+  function updateSelectionState() {
+    const requirementCount = selectedRequirementIndexes.size;
+    const evidenceCount = selectedEvidenceIds.size;
+    document.querySelector('#selection-summary').textContent =
+      `${requirementCount} requirement${requirementCount === 1 ? '' : 's'} and ${evidenceCount} evidence document${evidenceCount === 1 ? '' : 's'} selected.`;
+    runAgentButton.disabled = !responseData || requirementCount === 0 || evidenceCount === 0;
+  }
+
+  function resetAgentReview() {
+    agentResponse = null;
+    selectedRequirementIndexes.clear();
+    agentResults.replaceChildren();
+    agentStatus.className = 'notice muted';
+    agentStatus.textContent = 'Select requirements and evidence to begin.';
+    reportPanel.hidden = true;
+    reportButtons.forEach(button => { button.disabled = true; });
+    updateSelectionState();
+  }
+
+  function invalidateCompletedReview() {
+    if (!agentResponse) return;
+    agentResponse = null;
+    agentResults.replaceChildren();
+    agentStatus.className = 'notice muted';
+    agentStatus.textContent = 'Selection changed. Run the agent review again.';
+    reportPanel.hidden = true;
+    reportButtons.forEach(button => { button.disabled = true; });
+  }
 
   async function refreshEvidenceDocuments() {
     const response = await fetch('/evidence/documents');
     if (!response.ok) throw new Error('Unable to load evidence documents');
     const documents = await response.json();
+    evidenceDocuments = documents;
+    const availableIds = new Set(documents.map(item => item.document_id));
+    [...selectedEvidenceIds].forEach(id => {
+      if (!availableIds.has(id)) selectedEvidenceIds.delete(id);
+    });
     evidenceDocumentsBody.replaceChildren();
     documents.forEach(item => {
       const row = document.createElement('tr');
+      const selectionCell = document.createElement('td');
+      const checkbox = document.createElement('input');
+      checkbox.type = 'checkbox';
+      checkbox.checked = selectedEvidenceIds.has(item.document_id);
+      checkbox.setAttribute('aria-label', `Use ${item.original_filename} for agent review`);
+      checkbox.addEventListener('change', () => {
+        invalidateCompletedReview();
+        if (checkbox.checked) selectedEvidenceIds.add(item.document_id);
+        else selectedEvidenceIds.delete(item.document_id);
+        updateSelectionState();
+      });
+      selectionCell.append(checkbox);
+      row.append(selectionCell);
       [
         item.original_filename,
         item.category,
@@ -194,6 +279,7 @@
       evidenceDocumentsBody.append(row);
     });
     document.querySelector('#evidence-documents-empty').hidden = documents.length !== 0;
+    updateSelectionState();
   }
 
   evidenceUploadForm.addEventListener('submit', async event => {
@@ -300,15 +386,43 @@
 
   function renderRequirements() {
     const [category, mandatory, review] = filters.map(filter => filter.value);
-    const items = (responseData?.requirements || []).filter(item =>
-      (!category || item.category === category) &&
-      (!mandatory || String(item.mandatory) === mandatory) &&
-      (!review || String(item.needs_review) === review)
-    );
+    const items = (responseData?.requirements || [])
+      .map((item, index) => ({ item, index }))
+      .filter(({ item }) =>
+        (!category || item.category === category) &&
+        (!mandatory || String(item.mandatory) === mandatory) &&
+        (!review || String(item.needs_review) === review)
+      );
     requirementBody.replaceChildren();
-    items.forEach(item => {
+    items.forEach(({ item, index: originalIndex }) => {
       const trace = item.source_trace;
       const row = document.createElement('tr');
+      const selectionCell = document.createElement('td');
+      const checkbox = document.createElement('input');
+      const isVerified = trace?.status === 'matched' && trace?.verified_source_page && trace?.evidence?.length;
+      const isEligible = isVerified && !item.needs_review && item.mandatory !== null && item.category !== 'unknown';
+      checkbox.type = 'checkbox';
+      checkbox.checked = selectedRequirementIndexes.has(originalIndex);
+      checkbox.disabled = !isEligible;
+      checkbox.title = isEligible ? 'Select for agent review' : 'Human review is required before agent evidence review';
+      checkbox.setAttribute('aria-label', `Review requirement on page ${item.source_page}`);
+      checkbox.addEventListener('change', () => {
+        invalidateCompletedReview();
+        if (checkbox.checked) {
+          if (selectedRequirementIndexes.size >= 5) {
+            checkbox.checked = false;
+            agentStatus.className = 'notice warning';
+            agentStatus.textContent = 'The agent API accepts at most five requirements per review.';
+            return;
+          }
+          selectedRequirementIndexes.add(originalIndex);
+        } else {
+          selectedRequirementIndexes.delete(originalIndex);
+        }
+        updateSelectionState();
+      });
+      selectionCell.append(checkbox);
+      row.append(selectionCell);
       const values = [
         item.requirement_text,
         item.category,
@@ -336,6 +450,8 @@
     });
     emptyResults.hidden = items.length !== 0;
     requirementsPanel.hidden = false;
+    agentPanel.hidden = false;
+    updateSelectionState();
   }
 
   function appendTraceCell(row, trace) {
@@ -418,8 +534,187 @@
     conflictsPanel.hidden = false;
   }
 
+  function selectedRequirements() {
+    return [...selectedRequirementIndexes]
+      .sort((left, right) => left - right)
+      .map(index => responseData.requirements[index]);
+  }
+
+  function textNode(tag, text, className = '') {
+    const node = document.createElement(tag);
+    node.textContent = text;
+    if (className) node.className = className;
+    return node;
+  }
+
+  function appendValueList(parent, heading, values, emptyText = 'None') {
+    parent.append(textNode('h4', heading));
+    if (!values?.length) {
+      parent.append(textNode('p', emptyText, 'muted'));
+      return;
+    }
+    const list = document.createElement('ul');
+    values.forEach(value => list.append(textNode('li', value)));
+    parent.append(list);
+  }
+
+  function renderAgentResults(payload) {
+    agentResults.replaceChildren();
+    if (!payload.results.length) {
+      agentResults.append(textNode('p', 'No review results were returned.', 'muted'));
+      return;
+    }
+    payload.results.forEach((result, resultIndex) => {
+      const card = document.createElement('article');
+      card.className = 'review-result';
+      card.append(
+        textNode('h3', `${resultIndex + 1}. ${result.requirement_text}`),
+        textNode('p', `Final evidence status: ${result.status}`, 'badge'),
+        textNode('p', result.summary)
+      );
+      if (result.human_review_reason) {
+        card.append(textNode('p', `Human review: ${result.human_review_reason}`, 'notice warning'));
+      }
+      appendValueList(card, 'Missing evidence', result.missing_evidence);
+      appendValueList(card, 'Unresolved questions', result.unresolved_questions);
+
+      card.append(textNode('h4', 'Evidence citations'));
+      if (!result.citations.length) {
+        card.append(textNode('p', 'No evidence citations.', 'muted'));
+      } else {
+        const list = document.createElement('ul');
+        result.citations.forEach(citation => {
+          list.append(textNode(
+            'li',
+            `${citation.original_filename}, physical PDF page ${citation.source_page}: ${citation.excerpt}`
+          ));
+        });
+        card.append(list);
+      }
+
+      card.append(textNode('h4', 'Agent execution trace'));
+      const tableWrap = document.createElement('div');
+      tableWrap.className = 'table-wrap';
+      const table = document.createElement('table');
+      table.className = 'trace-table';
+      const head = document.createElement('thead');
+      const headRow = document.createElement('tr');
+      ['Step', 'Tool action', 'Short justification', 'Evidence file / page', 'Result summary', 'Review escalation'].forEach(label => {
+        headRow.append(textNode('th', label));
+      });
+      head.append(headRow);
+      const body = document.createElement('tbody');
+      result.execution_trace.forEach(step => {
+        const row = document.createElement('tr');
+        const citation = result.citations.find(item =>
+          item.document_id === step.document_id && item.source_page === step.source_page
+        );
+        const storedDocument = evidenceDocuments.find(item => item.document_id === step.document_id);
+        const source = citation
+          ? `${citation.original_filename}, page ${step.source_page}`
+          : storedDocument
+            ? `${storedDocument.original_filename}${step.source_page ? `, page ${step.source_page}` : ''}`
+          : step.document_id
+            ? `${step.document_id}${step.source_page ? `, page ${step.source_page}` : ''}`
+            : 'None';
+        [
+          step.step_number,
+          step.action,
+          step.decision_summary,
+          source,
+          step.result_summary,
+          step.human_review_requested ? 'Yes' : 'No'
+        ].forEach(value => row.append(textNode('td', value)));
+        body.append(row);
+      });
+      table.append(head, body);
+      tableWrap.append(table);
+      card.append(tableWrap);
+      agentResults.append(card);
+    });
+  }
+
+  runAgentButton.addEventListener('click', async () => {
+    const requirements = selectedRequirements();
+    if (!requirements.length || !selectedEvidenceIds.size) return;
+    runAgentButton.disabled = true;
+    reportButtons.forEach(button => { button.disabled = true; });
+    reportPanel.hidden = true;
+    agentResults.replaceChildren();
+    agentStatus.className = 'notice muted';
+    agentStatus.textContent = 'Agent review is running…';
+    try {
+      const response = await fetch('/agent/review', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          requirements,
+          permitted_document_ids: [...selectedEvidenceIds].sort(),
+          max_steps: 6,
+          task_context: 'Locate relevant evidence for human verification; do not decide final compliance.'
+        })
+      });
+      const payload = await response.json();
+      if (!response.ok) throw new Error(payload.detail || 'Agent review failed');
+      agentResponse = payload;
+      renderAgentResults(payload);
+      agentStatus.className = 'notice success';
+      agentStatus.textContent = `Agent review completed for ${payload.results.length} requirement${payload.results.length === 1 ? '' : 's'}.`;
+      reportPanel.hidden = false;
+      reportButtons.forEach(button => { button.disabled = false; });
+    } catch (error) {
+      agentResponse = null;
+      agentStatus.className = 'notice error';
+      agentStatus.textContent = error.message;
+    } finally {
+      updateSelectionState();
+    }
+  });
+
+  async function downloadReviewReport(format) {
+    if (!responseData || !agentResponse) return;
+    const reportStatus = document.querySelector('#report-status');
+    reportButtons.forEach(button => { button.disabled = true; });
+    reportStatus.className = 'notice muted';
+    reportStatus.textContent = `Building ${format.toUpperCase()} report…`;
+    try {
+      const response = await fetch(`/reports/review.${format}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          tender_analysis: responseData,
+          reviewed_requirements: selectedRequirements(),
+          agent_review: agentResponse
+        })
+      });
+      if (!response.ok) {
+        const payload = await response.json();
+        throw new Error(payload.detail || 'Report generation failed');
+      }
+      const blob = await response.blob();
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `evidence-review.${format}`;
+      link.click();
+      URL.revokeObjectURL(url);
+      reportStatus.className = 'notice success';
+      reportStatus.textContent = `${format.toUpperCase()} report downloaded.`;
+    } catch (error) {
+      reportStatus.className = 'notice error';
+      reportStatus.textContent = error.message;
+    } finally {
+      reportButtons.forEach(button => { button.disabled = false; });
+    }
+  }
+
+  document.querySelector('#download-report-json').addEventListener('click', () => downloadReviewReport('json'));
+  document.querySelector('#download-report-html').addEventListener('click', () => downloadReviewReport('html'));
+
   form.addEventListener('submit', async event => {
     event.preventDefault();
+    responseData = null;
+    resetAgentReview();
     analyzeButton.disabled = true;
     downloadButton.disabled = true;
     coveragePanel.hidden = true;
@@ -428,6 +723,7 @@
     conflictsPanel.hidden = true;
     noticesPanel.hidden = true;
     excludedPanel.hidden = true;
+    agentPanel.hidden = true;
     statusBox.className = 'notice muted';
     statusBox.textContent = 'Analyzing selected pages…';
     const data = new FormData(form);

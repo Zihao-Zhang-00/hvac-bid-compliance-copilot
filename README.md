@@ -28,20 +28,18 @@ The system will help bid teams:
 
 ## MVP
 
-The first version will support:
+The working local MVP supports:
 
 1. Uploading an HVAC tender PDF
 2. Extracting structured requirements with source-page references
-3. Importing a small set of company/personnel records
-4. Reading one manufacturer technical document
-5. Matching requirements to supporting evidence
-6. Performing deterministic technical-parameter comparisons
-7. Displaying:
-   - Satisfied
-   - Human Review Required
-   - Missing
-   - Non-Compliant
-8. Generating a compliance report
+3. Uploading manufacturer, company, and personnel evidence PDFs
+4. Selecting verified requirements and permitted evidence documents
+5. Running a bounded tool-using agent to locate and assess relevant evidence
+6. Displaying citations, missing evidence, human-review reasons, and action traces
+7. Downloading deterministic JSON and standalone HTML evidence-review reports
+
+The MVP reports conservative evidence statuses. It does not declare a bid,
+product, credential, or proposed substitute compliant or non-compliant.
 
 ## Non-Goals
 
@@ -61,7 +59,13 @@ The MVP will not automate:
 
 ## Project Status
 
-🚧 Project Design / Early Development
+✅ Demonstrable human-in-the-loop MVP
+
+The Tender Analyzer, Evidence Library, bounded Compliance Agent, dashboard, and
+report export are integrated for local demonstration. Known limitations include
+lexical-only evidence search, no OCR, no authentication or multi-user isolation,
+no persisted agent-review history, and no automatic technical-equivalence or
+final compliance decision.
 
 Developed as part of the IBM SkillsBuild AI Experiential Learning Lab,
 Fall 2026.
@@ -100,3 +104,19 @@ See [the agentic compliance workflow guide](docs/agentic_compliance_workflow.md)
 for the bounded decision loop, registered evidence tools, conservative result
 statuses, audit trace, human-review gates, local Ollama demo, and IBM Bob review
 boundary.
+
+## Complete Local Demo Workflow
+
+1. Install dependencies and configure the local Ollama provider as described in
+   [the agent workflow guide](docs/agentic_compliance_workflow.md).
+2. Start the API from `backend` with
+   `.venv/bin/python -m uvicorn app.main:app --host 127.0.0.1 --port 8000`.
+3. Open `http://127.0.0.1:8000`, upload and analyze selected tender pages, then
+   upload one or more evidence PDFs.
+4. Select up to five verified actionable requirements and the evidence documents
+   the agent may inspect, then run the agent review.
+5. Inspect citations and escalation reasons before downloading the JSON or
+   standalone HTML review report.
+
+Keep real tenders, credentials, evidence-library storage, and generated reports
+outside Git. Evidence retrieval and matching do not prove compliance.
