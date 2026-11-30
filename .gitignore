@@ -211,6 +211,11 @@ real-world-dataset/
 dataset-audit-output/
 **/dataset-audit-output/
 
+# Local Evidence Library storage (private uploaded documents and SQLite data)
+.evidence-library/
+evidence-library-data/
+**/evidence-library-data/
+
 # Ruff stuff:
 .ruff_cache/
 
