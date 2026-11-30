@@ -53,6 +53,12 @@ page. Unknown references are rejected. `evidence_found` requires both citations
 and a prior `supporting_evidence` assessment. A textual match alone cannot be
 promoted to that status.
 
+Page inspection is search-first: the exact evidence document and physical page
+must have been returned by `search_evidence`. Tender source-page numbers never
+authorize manufacturer-page access. Assessment prose cannot become evidence
+content, false exact-wording attribution is rejected against the cited excerpt,
+and a repeated assessment with no new evidence observation is rejected safely.
+
 ## Human-in-the-loop boundaries
 
 Automatic review is blocked before any model call when the tender quote is not
@@ -63,9 +69,9 @@ exhaustion, unsupported compliance language, and insufficiently assessed
 citations.
 
 Manufacturer substitution or committee-approval language always returns human
-review in this MVP. A Carrier or Daikin manual cannot establish that an RFP
-committee approved a substitute. No result status is named `compliant` or
-`non_compliant`.
+review with explicit approval documentation listed as missing in this MVP. A
+Carrier or Daikin manual cannot establish that an RFP committee approved a
+substitute. No result status is named `compliant` or `non_compliant`.
 
 Tender and evidence text are included in prompts as untrusted data. Prompt text
 inside a stored PDF cannot add tools to the validated decision union.

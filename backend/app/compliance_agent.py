@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass, field
 from typing import Annotated, Any, Literal
 import json
 import re
@@ -210,12 +211,22 @@ requirement. Supporting evidence is not a verified compliance conclusion.
 Never use "compliant" or "non-compliant" as an automated conclusion. Never infer
 manufacturer-substitute or committee approval from a product manual. Escalate
 missing, conflicting, ambiguous, unverified, approval-dependent, or technically
-incomparable evidence for human review. Use only reference IDs returned by tools.
-Keep decision summaries concise and do not reveal private chain-of-thought.
+incomparable evidence for human review. Search before inspecting a page or making
+a positive assessment. Treat tool observations as the only evidence content; do
+not attribute tender wording to an evidence document unless that wording appears
+in its cited excerpt. Use only reference IDs returned by tools. Keep decision
+summaries concise and do not reveal private chain-of-thought.
 """
 
 _UNSUPPORTED_CONCLUSION = re.compile(
-    r"\b(?:non[- ]?compliant|compliant|fully satisfies|requirement is satisfied)\b",
+    r"\b(?:non[- ]?compliant|compliant|fully satisfies|requirement is satisfied|"
+    r"meets (?:the |all )?requirements?)\b",
+    re.IGNORECASE,
+)
+_UNSUPPORTED_ATTRIBUTION = re.compile(
+    r"\b(?:exact|same|identical|verbatim)\s+(?:wording|text|language)\b|"
+    r"\bexactly\s+(?:matches|repeats|quotes)\b|"
+    r"\bword[- ]for[- ]word\b|\bcontains?\s+(?:the\s+)?tender requirement\b",
     re.IGNORECASE,
 )
 _APPROVAL_REQUIRED = re.compile(
@@ -223,10 +234,54 @@ _APPROVAL_REQUIRED = re.compile(
     r"prior\s+approval)\b",
     re.IGNORECASE,
 )
+_POSITIVE_RELATIONSHIPS = {
+    "textual_match",
+    "supporting_evidence",
+    "partial_support",
+}
+APPROVAL_MISSING_EVIDENCE = (
+    "Explicit committee or tender-authority approval documentation for the "
+    "proposed substitute"
+)
+_FINAL_STATUS_SUMMARIES = {
+    "evidence_found": (
+        "Cited tool evidence was assessed as relevant support; human verification "
+        "is still required"
+    ),
+    "partially_supported": (
+        "Cited tool evidence was assessed as partial support; missing items require "
+        "human review"
+    ),
+    "no_evidence_found": (
+        "No relevant evidence was found by the completed search of permitted "
+        "documents"
+    ),
+}
 
 
 def _truncate(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+def _normalized_text(text: str) -> str:
+    return " ".join(text.casefold().split())
+
+
+def _claim_error(text: str, *, location: str) -> str | None:
+    if _UNSUPPORTED_CONCLUSION.search(text):
+        return f"Rejected unsupported compliance claim in model {location}"
+    if _UNSUPPORTED_ATTRIBUTION.search(text):
+        return f"Rejected unverified evidence-attribution claim in model {location}"
+    return None
+
+
+def _safe_trace_arguments(arguments: dict[str, Any]) -> dict[str, Any]:
+    safe = dict(arguments)
+    for field in ("summary", "reason"):
+        value = safe.get(field)
+        if isinstance(value, str) and _claim_error(value, location=field):
+            safe[field] = "[rejected unsupported model claim]"
+    return safe
 
 
 def _gate_reason(requirement: TenderRequirement) -> str | None:
@@ -242,6 +297,15 @@ def _gate_reason(requirement: TenderRequirement) -> str | None:
     if requirement.category == RequirementCategory.UNKNOWN:
         return "Tender requirement category is uncertain"
     return None
+
+
+@dataclass
+class _ReliabilityState:
+    discovered_pages: set[tuple[str, int]] = field(default_factory=set)
+    assessment_history: dict[tuple[tuple[str, ...], str], int] = field(
+        default_factory=dict
+    )
+    evidence_observation_version: int = 0
 
 
 class ComplianceAgent:
@@ -296,6 +360,7 @@ class ComplianceAgent:
         citations: dict[str, EvidenceCitation] = {}
         assessed_refs: dict[str, str] = {}
         performed_actions: set[str] = set()
+        reliability = _ReliabilityState()
         observations: list[dict[str, Any]] = []
         trace: list[AgentTraceStep] = []
         malformed_retry_used = False
@@ -358,6 +423,7 @@ class ComplianceAgent:
                 assessed_refs,
                 permitted_document_ids,
                 performed_actions,
+                reliability,
                 step_number,
             )
             trace.append(result["trace"])
@@ -409,41 +475,79 @@ class ComplianceAgent:
         assessed_refs: dict[str, str],
         permitted_document_ids: set[str] | None,
         performed_actions: set[str],
+        reliability: _ReliabilityState,
         step_number: int,
     ) -> dict[str, Any]:
-        arguments = decision.arguments.model_dump(mode="json")
-        performed_actions.add(decision.action)
+        raw_arguments = decision.arguments.model_dump(mode="json")
+        arguments = _safe_trace_arguments(raw_arguments)
+        justification_error = _claim_error(
+            decision.justification,
+            location="justification",
+        )
+        decision_summary = (
+            "Rejected unsupported model justification; validated the action safely"
+            if justification_error
+            else decision.justification
+        )
         try:
             if decision.action == "search_evidence":
                 observation, document_id, source_page = self._search_tool(
                     decision.arguments,
                     citations,
                     permitted_document_ids,
+                    reliability.discovered_pages,
                 )
+                performed_actions.add("search_evidence")
+                reliability.evidence_observation_version += 1
                 summary = f"Search returned {len(observation['candidates'])} candidate(s)"
             elif decision.action == "get_evidence_page":
                 observation, document_id, source_page = self._page_tool(
                     decision.arguments,
                     citations,
                     permitted_document_ids,
+                    reliability.discovered_pages,
                 )
+                reliability.evidence_observation_version += 1
                 summary = observation["summary"]
             elif decision.action == "assess_evidence":
-                observation = self._assess_tool(decision.arguments, citations, assessed_refs)
+                observation = self._assess_tool(
+                    decision.arguments,
+                    requirement,
+                    citations,
+                    assessed_refs,
+                    performed_actions,
+                    reliability,
+                )
                 document_id, source_page = self._trace_source(
                     decision.arguments.evidence_refs, citations
                 )
                 summary = observation["summary"]
             elif decision.action == "request_human_review":
                 self._validate_refs(decision.arguments.evidence_refs, citations)
+                reason_error = _claim_error(
+                    decision.arguments.reason,
+                    location="review reason",
+                )
+                reason = (
+                    "Agent requested review using an unsupported claim; human "
+                    "verification is required"
+                    if reason_error
+                    else decision.arguments.reason
+                )
+                approval_missing = bool(
+                    _APPROVAL_REQUIRED.search(requirement.requirement_text)
+                )
                 final = self._review_result(
                     requirement,
-                    decision.arguments.reason,
+                    reason,
                     [],
                     citations=self._selected_citations(
                         decision.arguments.evidence_refs, citations
                     ),
                     unresolved=decision.arguments.unresolved_questions,
+                    missing=(
+                        [APPROVAL_MISSING_EVIDENCE] if approval_missing else None
+                    ),
                 )
                 document_id, source_page = self._trace_source(
                     decision.arguments.evidence_refs, citations
@@ -455,11 +559,14 @@ class ComplianceAgent:
                         step_number=step_number,
                         action=decision.action,
                         tool_arguments=arguments,
-                        result_summary=_truncate(decision.arguments.reason, 1000),
+                        result_summary=_truncate(reason, 1000),
                         document_id=document_id,
                         source_page=source_page,
+                        validation_or_safety_error=(
+                            reason_error or justification_error
+                        ),
                         human_review_requested=True,
-                        decision_summary=decision.justification,
+                        decision_summary=decision_summary,
                     ),
                 }
             else:
@@ -483,8 +590,15 @@ class ComplianceAgent:
                         result_summary=_truncate(final.summary, 1000),
                         document_id=document_id,
                         source_page=source_page,
+                        validation_or_safety_error=(
+                            _claim_error(
+                                decision.arguments.summary,
+                                location="finish summary",
+                            )
+                            or justification_error
+                        ),
                         human_review_requested=final.status == "needs_human_review",
-                        decision_summary=decision.justification,
+                        decision_summary=decision_summary,
                     ),
                 }
         except (EvidenceLibraryError, ValueError) as exc:
@@ -495,7 +609,7 @@ class ComplianceAgent:
             summary = "Tool call rejected safely"
             safety_error = error
         else:
-            safety_error = None
+            safety_error = justification_error
 
         return {
             "observation": observation,
@@ -508,7 +622,7 @@ class ComplianceAgent:
                 document_id=document_id,
                 source_page=source_page,
                 validation_or_safety_error=safety_error,
-                decision_summary=decision.justification,
+                decision_summary=decision_summary,
             ),
         }
 
@@ -517,6 +631,7 @@ class ComplianceAgent:
         arguments: SearchEvidenceArguments,
         citations: dict[str, EvidenceCitation],
         permitted: set[str] | None,
+        discovered_pages: set[tuple[str, int]],
     ) -> tuple[dict[str, Any], str | None, int | None]:
         if arguments.document_id and permitted is not None and arguments.document_id not in permitted:
             raise ValueError("Requested evidence document is not permitted")
@@ -552,6 +667,7 @@ class ComplianceAgent:
                 end_char=min(item.end_char, item.start_char + 600),
             )
             citations[reference_id] = citation
+            discovered_pages.add((item.document_id, item.source_page))
             candidates.append(citation.model_dump(mode="json") | {
                 "ranking_explanation": item.ranking_explanation
             })
@@ -568,9 +684,15 @@ class ComplianceAgent:
         arguments: GetEvidencePageArguments,
         citations: dict[str, EvidenceCitation],
         permitted: set[str] | None,
+        discovered_pages: set[tuple[str, int]],
     ) -> tuple[dict[str, Any], str, int]:
         if permitted is not None and arguments.document_id not in permitted:
             raise ValueError("Requested evidence document is not permitted")
+        if (arguments.document_id, arguments.page_number) not in discovered_pages:
+            raise ValueError(
+                "Evidence page must be discovered by search_evidence before inspection; "
+                "tender source pages are not evidence page selections"
+            )
         document = self.library.get_document(arguments.document_id)
         page = self.library.get_page(arguments.document_id, arguments.page_number)
         if document is None or page is None:
@@ -617,17 +739,58 @@ class ComplianceAgent:
     def _assess_tool(
         self,
         arguments: AssessEvidenceArguments,
+        requirement: TenderRequirement,
         citations: dict[str, EvidenceCitation],
         assessed_refs: dict[str, str],
+        performed_actions: set[str],
+        reliability: _ReliabilityState,
     ) -> dict[str, Any]:
         self._validate_refs(arguments.evidence_refs, citations)
+        if (
+            arguments.relationship in _POSITIVE_RELATIONSHIPS
+            and "search_evidence" not in performed_actions
+        ):
+            raise ValueError(
+                "Positive evidence assessment requires successful search_evidence "
+                "discovery first"
+            )
         if _UNSUPPORTED_CONCLUSION.search(arguments.summary):
             raise ValueError("Assessment attempted an unsupported compliance conclusion")
+        if _UNSUPPORTED_ATTRIBUTION.search(arguments.summary):
+            requirement_text = _normalized_text(requirement.requirement_text)
+            cited_text = [
+                _normalized_text(citations[reference].excerpt)
+                for reference in arguments.evidence_refs
+            ]
+            if not any(requirement_text in excerpt for excerpt in cited_text):
+                raise ValueError(
+                    "Assessment attributed tender wording that does not exist in "
+                    "the cited evidence excerpt"
+                )
+        assessment_key = (
+            tuple(sorted(arguments.evidence_refs)),
+            arguments.relationship,
+        )
+        if (
+            reliability.assessment_history.get(assessment_key)
+            == reliability.evidence_observation_version
+        ):
+            raise ValueError(
+                "Repeated assessment rejected: the same evidence references and "
+                "relationship were already assessed without a new evidence observation"
+            )
+        reliability.assessment_history[assessment_key] = (
+            reliability.evidence_observation_version
+        )
         for reference in arguments.evidence_refs:
             assessed_refs[reference] = arguments.relationship
         return {
             "type": "assess_evidence_result",
-            "summary": _truncate(arguments.summary, 1000),
+            "summary": (
+                f"Recorded {arguments.relationship} for "
+                f"{len(arguments.evidence_refs)} validated evidence reference(s); "
+                "the cited tool excerpts remain the authoritative content"
+            ),
             "relationship": arguments.relationship,
             "validated_evidence_refs": arguments.evidence_refs,
             "boundary": "Evidence relevance is not a compliance determination",
@@ -641,12 +804,18 @@ class ComplianceAgent:
         assessed_refs: dict[str, str],
         performed_actions: set[str],
     ) -> ComplianceReviewResult:
-        self._validate_refs(arguments.evidence_refs, citations)
         selected = self._selected_citations(arguments.evidence_refs, citations)
         if _UNSUPPORTED_CONCLUSION.search(arguments.summary):
             return self._review_result(
                 requirement,
                 "Agent attempted an unsupported automated compliance conclusion",
+                [],
+                citations=selected,
+            )
+        if _UNSUPPORTED_ATTRIBUTION.search(arguments.summary):
+            return self._review_result(
+                requirement,
+                "Agent attempted an unverified evidence-attribution claim",
                 [],
                 citations=selected,
             )
@@ -657,7 +826,9 @@ class ComplianceAgent:
                 [],
                 citations=selected,
                 unresolved=["Locate explicit approval evidence for the proposed substitute"],
+                missing=[APPROVAL_MISSING_EVIDENCE],
             )
+        self._validate_refs(arguments.evidence_refs, citations)
         if arguments.status in {"evidence_found", "partially_supported"}:
             if not arguments.evidence_refs:
                 return self._review_result(
@@ -709,7 +880,7 @@ class ComplianceAgent:
             requirement_text=requirement.requirement_text,
             tender_source_page=requirement.source_trace.verified_source_page,
             status=arguments.status,
-            summary=arguments.summary,
+            summary=_FINAL_STATUS_SUMMARIES[arguments.status],
             citations=selected,
             missing_evidence=arguments.missing_evidence,
             unresolved_questions=arguments.unresolved_questions,
