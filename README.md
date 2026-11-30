@@ -93,3 +93,10 @@ acceptance mapping, and reproducible tests.
 See [the local Evidence Library guide](docs/evidence_library.md) for persistent
 PDF ingestion, page-level provenance, deterministic search, REST endpoints,
 agent-compatible Python functions, privacy guidance, and WSL commands.
+
+## Tool-Using Compliance Agent
+
+See [the agentic compliance workflow guide](docs/agentic_compliance_workflow.md)
+for the bounded decision loop, registered evidence tools, conservative result
+statuses, audit trace, human-review gates, local Ollama demo, and IBM Bob review
+boundary.
