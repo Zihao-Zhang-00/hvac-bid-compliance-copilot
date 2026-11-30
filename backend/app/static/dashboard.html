@@ -39,6 +39,53 @@
   <p class="muted">Review extracted requirements and their exact source traces. Source verification does not mean a requirement is satisfied.</p>
 
   <section class="panel">
+    <h2>Evidence Library</h2>
+    <p class="muted">Store and search source PDFs locally. A matching excerpt does not establish compliance or approval of an alternative product.</p>
+    <form id="evidence-upload-form">
+      <label>Evidence PDF <input id="evidence-file" name="file" type="file" accept="application/pdf,.pdf" required></label>
+      <label>Category
+        <select id="evidence-category" name="category">
+          <option value="manufacturer_manual">Manufacturer manual</option>
+          <option value="company_qualification">Company qualification</option>
+          <option value="personnel_credential">Personnel credential</option>
+          <option value="other">Other</option>
+        </select>
+      </label>
+      <button id="evidence-upload" type="submit">Upload evidence</button>
+    </form>
+    <div id="evidence-status" class="notice muted">Uploaded files remain in the configured local evidence directory.</div>
+    <h3>Stored documents</h3>
+    <p id="evidence-documents-empty" class="muted">No evidence documents uploaded.</p>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Filename</th><th>Category</th><th>Pages</th><th>Document ID</th><th>Warnings</th></tr></thead>
+        <tbody id="evidence-documents-body"></tbody>
+      </table>
+    </div>
+    <h3>Search evidence</h3>
+    <form id="evidence-search-form">
+      <label>Keywords <input id="evidence-query" type="search" required placeholder="e.g. R-32 refrigerant"></label>
+      <label>Category
+        <select id="evidence-search-category">
+          <option value="">All</option>
+          <option value="manufacturer_manual">Manufacturer manual</option>
+          <option value="company_qualification">Company qualification</option>
+          <option value="personnel_credential">Personnel credential</option>
+          <option value="other">Other</option>
+        </select>
+      </label>
+      <button type="submit">Search evidence</button>
+    </form>
+    <p id="evidence-results-empty" class="muted" hidden>No matching evidence found.</p>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Filename</th><th>Category</th><th>Page</th><th>Exact excerpt</th><th>Ranking</th></tr></thead>
+        <tbody id="evidence-results-body"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="panel">
     <form id="analysis-form">
       <label>PDF tender <input id="file" name="file" type="file" accept="application/pdf,.pdf" required></label>
       <label>Start page <input id="page-start" name="page_start" type="number" min="1" placeholder="Optional"></label>
@@ -105,6 +152,11 @@
   </section>
 </main>
 <script>
+  const evidenceUploadForm = document.querySelector('#evidence-upload-form');
+  const evidenceSearchForm = document.querySelector('#evidence-search-form');
+  const evidenceStatus = document.querySelector('#evidence-status');
+  const evidenceDocumentsBody = document.querySelector('#evidence-documents-body');
+  const evidenceResultsBody = document.querySelector('#evidence-results-body');
   const form = document.querySelector('#analysis-form');
   const statusBox = document.querySelector('#status');
   const analyzeButton = document.querySelector('#analyze');
@@ -120,6 +172,89 @@
   const emptyResults = document.querySelector('#empty-results');
   const filters = ['category-filter', 'mandatory-filter', 'review-filter'].map(id => document.querySelector('#' + id));
   let responseData = null;
+
+  async function refreshEvidenceDocuments() {
+    const response = await fetch('/evidence/documents');
+    if (!response.ok) throw new Error('Unable to load evidence documents');
+    const documents = await response.json();
+    evidenceDocumentsBody.replaceChildren();
+    documents.forEach(item => {
+      const row = document.createElement('tr');
+      [
+        item.original_filename,
+        item.category,
+        item.page_count,
+        item.document_id,
+        item.warnings.join('; ') || 'None'
+      ].forEach(value => {
+        const cell = document.createElement('td');
+        cell.textContent = value;
+        row.append(cell);
+      });
+      evidenceDocumentsBody.append(row);
+    });
+    document.querySelector('#evidence-documents-empty').hidden = documents.length !== 0;
+  }
+
+  evidenceUploadForm.addEventListener('submit', async event => {
+    event.preventDefault();
+    const button = document.querySelector('#evidence-upload');
+    button.disabled = true;
+    evidenceStatus.className = 'notice muted';
+    evidenceStatus.textContent = 'Uploading and parsing evidence…';
+    try {
+      const response = await fetch('/evidence/documents', {
+        method: 'POST',
+        body: new FormData(evidenceUploadForm)
+      });
+      const payload = await response.json();
+      if (!response.ok) throw new Error(payload.detail || 'Evidence upload failed');
+      evidenceStatus.className = 'notice success';
+      evidenceStatus.textContent = `Stored ${payload.original_filename} as ${payload.document_id}.`;
+      evidenceUploadForm.reset();
+      await refreshEvidenceDocuments();
+    } catch (error) {
+      evidenceStatus.className = 'notice error';
+      evidenceStatus.textContent = error.message;
+    } finally {
+      button.disabled = false;
+    }
+  });
+
+  evidenceSearchForm.addEventListener('submit', async event => {
+    event.preventDefault();
+    const parameters = new URLSearchParams({
+      query: document.querySelector('#evidence-query').value
+    });
+    const category = document.querySelector('#evidence-search-category').value;
+    if (category) parameters.set('category', category);
+    evidenceResultsBody.replaceChildren();
+    try {
+      const response = await fetch('/evidence/search?' + parameters.toString());
+      const results = await response.json();
+      if (!response.ok) throw new Error(results.detail || 'Evidence search failed');
+      results.forEach(item => {
+        const row = document.createElement('tr');
+        [
+          item.original_filename,
+          item.category,
+          item.source_page,
+          item.excerpt,
+          item.ranking_explanation
+        ].forEach((value, index) => {
+          const cell = document.createElement('td');
+          cell.textContent = value;
+          if (index === 3) cell.className = 'requirement';
+          row.append(cell);
+        });
+        evidenceResultsBody.append(row);
+      });
+      document.querySelector('#evidence-results-empty').hidden = results.length !== 0;
+    } catch (error) {
+      document.querySelector('#evidence-results-empty').hidden = false;
+      document.querySelector('#evidence-results-empty').textContent = error.message;
+    }
+  });
 
   function metric(label, value) {
     const node = document.createElement('div');
@@ -332,6 +467,11 @@
     link.download = 'tender-analysis.json';
     link.click();
     URL.revokeObjectURL(url);
+  });
+
+  refreshEvidenceDocuments().catch(error => {
+    evidenceStatus.className = 'notice error';
+    evidenceStatus.textContent = error.message;
   });
 </script>
 </body>

@@ -87,3 +87,9 @@ and other sensitive business information will not be committed.
 See [the source tracing contract and validation guide](docs/us05-source-tracing.md)
 for verified versus model-reported pages, original-text evidence, review rules,
 acceptance mapping, and reproducible tests.
+
+## Evidence Library
+
+See [the local Evidence Library guide](docs/evidence_library.md) for persistent
+PDF ingestion, page-level provenance, deterministic search, REST endpoints,
+agent-compatible Python functions, privacy guidance, and WSL commands.

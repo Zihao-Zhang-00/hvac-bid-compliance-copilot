@@ -6,7 +6,7 @@ from pypdf import PdfReader
 class PDFParseError(Exception):
     """Raised when a PDF cannot be parsed."""
 
-def parse_pdf(pdf_bytes: bytes) -> dict:
+def parse_pdf(pdf_bytes: bytes, *, allow_no_text: bool = False) -> dict:
     """
     Extracts text from a PDF  while preserving page numbers.
     """
@@ -37,7 +37,7 @@ def parse_pdf(pdf_bytes: bytes) -> dict:
                 "text": text.strip()
             })
 
-        if not any(page["text"].strip() for page in pages):
+        if not allow_no_text and not any(page["text"].strip() for page in pages):
             raise PDFParseError(
                 "No extractable text found in PDF. OCR may be required."
             )
