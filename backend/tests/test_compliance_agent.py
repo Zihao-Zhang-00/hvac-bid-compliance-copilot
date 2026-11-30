@@ -117,6 +117,7 @@ def test_agent_searches_inspects_page_assesses_and_finishes_with_real_citation(t
     result = ComplianceAgent(client, library).review_requirement(requirement())
 
     assert result.status == "evidence_found"
+    assert result.summary.startswith("Cited tool evidence was assessed")
     assert [step.action for step in result.execution_trace] == [
         "search_evidence",
         "get_evidence_page",
@@ -129,6 +130,9 @@ def test_agent_searches_inspects_page_assesses_and_finishes_with_real_citation(t
     citation = result.citations[0]
     assert page.text[citation.start_char:citation.end_char] == citation.excerpt
     assert client.calls[1]["user"]["untrusted_tool_observations"][0]["candidates"]
+    assessment_observation = client.calls[3]["user"]["untrusted_tool_observations"][-1]
+    assert assessment_observation["summary"].startswith("Recorded supporting_evidence")
+    assert "relevant technical support" not in assessment_observation["summary"]
 
 
 def test_agent_changes_search_strategy_after_no_results(tmp_path):
@@ -204,7 +208,135 @@ def test_unapproved_substitute_is_never_presented_as_evidence_found(tmp_path):
 
     assert result.status == "needs_human_review"
     assert "approval requires human verification" in result.human_review_reason
+    assert "approval documentation" in result.missing_evidence[0]
     assert "compliant" not in result.model_dump_json().casefold()
+
+
+def test_nwacc_page_first_confusion_is_rejected_and_approval_evidence_is_missing(
+    tmp_path,
+):
+    library, document = stored_manual(
+        tmp_path,
+        "TRANE model data lists nominal capacity and electrical characteristics.",
+    )
+    exact_wording_claim = (
+        "The manufacturer page contains the tender requirement's exact wording."
+    )
+    client = FakeDecisionClient([
+        action("get_evidence_page", {
+            "document_id": document.document_id,
+            "page_number": 2,
+            "focus_query": "approved substitute",
+        }, "Inspect page 2 because the tender source is page 2"),
+        action("assess_evidence", {
+            "evidence_refs": ["p1"],
+            "relationship": "supporting_evidence",
+            "summary": exact_wording_claim,
+        }, "Attribute the tender wording to the manual"),
+        action("assess_evidence", {
+            "evidence_refs": ["p1"],
+            "relationship": "supporting_evidence",
+            "summary": exact_wording_claim,
+        }, "Repeat the same attribution"),
+        finish("evidence_found"),
+    ])
+
+    result = ComplianceAgent(client, library).review_requirement(requirement(
+        "TRANE or RFP committee members approved substitute."
+    ), max_steps=4)
+
+    assert result.status == "needs_human_review"
+    assert "approval requires human verification" in result.human_review_reason
+    assert result.missing_evidence == [
+        "Explicit committee or tender-authority approval documentation for the "
+        "proposed substitute"
+    ]
+    assert "discovered by search_evidence" in (
+        result.execution_trace[0].validation_or_safety_error
+    )
+    assert result.execution_trace[0].source_page == 2
+    assert result.citations == []
+    assert exact_wording_claim not in result.model_dump_json()
+
+
+def test_false_exact_wording_attribution_is_rejected_against_tool_excerpt(tmp_path):
+    library, document = stored_manual(
+        tmp_path,
+        "TRANE model data lists R-32 refrigerant and nominal capacity.",
+    )
+    client = FakeDecisionClient([
+        search("R-32", document.document_id),
+        action("assess_evidence", {
+            "evidence_refs": ["e1"],
+            "relationship": "supporting_evidence",
+            "summary": "The manual contains the tender requirement's exact wording.",
+        }, "The evidence exactly matches the tender wording"),
+        finish("evidence_found", ["e1"]),
+    ])
+
+    result = ComplianceAgent(client, library).review_requirement(requirement())
+
+    assert result.status == "needs_human_review"
+    assert "not assessed" in result.human_review_reason
+    rejected = result.execution_trace[1]
+    assert "does not exist" in rejected.validation_or_safety_error
+    assert rejected.tool_arguments["summary"] == "[rejected unsupported model claim]"
+    assert "exactly matches" not in rejected.decision_summary
+
+
+def test_repeated_assessment_without_new_observation_is_rejected_safely(tmp_path):
+    library, document = stored_manual(tmp_path)
+    client = FakeDecisionClient([
+        search("R-32", document.document_id),
+        assess(["e1"]),
+        assess(["e1"]),
+        finish("evidence_found", ["e1"]),
+    ])
+
+    result = ComplianceAgent(client, library).review_requirement(requirement())
+
+    assert result.status == "evidence_found"
+    repeated = result.execution_trace[2]
+    assert repeated.result_summary == "Tool call rejected safely"
+    assert "Repeated assessment rejected" in repeated.validation_or_safety_error
+    assert "without a new evidence observation" in repeated.validation_or_safety_error
+
+
+def test_unsupported_assessment_and_finish_claims_are_redacted_and_escalated(
+    tmp_path,
+):
+    library, document = stored_manual(tmp_path)
+    client = FakeDecisionClient([
+        search("R-32", document.document_id),
+        action("assess_evidence", {
+            "evidence_refs": ["e1"],
+            "relationship": "supporting_evidence",
+            "summary": "This proves the requirement is fully compliant.",
+        }, "The bidder is compliant"),
+        assess(["e1"]),
+        action("finish", {
+            "status": "evidence_found",
+            "summary": "The requirement is compliant.",
+            "evidence_refs": ["e1"],
+            "missing_evidence": [],
+            "unresolved_questions": [],
+        }, "Declare the requirement compliant"),
+    ])
+
+    result = ComplianceAgent(client, library).review_requirement(requirement())
+
+    assert result.status == "needs_human_review"
+    assert "unsupported automated compliance conclusion" in result.human_review_reason
+    rejected_assessment = result.execution_trace[1]
+    assert rejected_assessment.tool_arguments["summary"] == (
+        "[rejected unsupported model claim]"
+    )
+    assert rejected_assessment.decision_summary.startswith("Rejected unsupported")
+    rejected_finish = result.execution_trace[-1]
+    assert rejected_finish.tool_arguments["summary"] == (
+        "[rejected unsupported model claim]"
+    )
+    assert "compliant" not in rejected_finish.decision_summary.casefold()
 
 
 def test_malformed_actions_are_retried_once_then_fail_closed(tmp_path):
